@@ -1,0 +1,16 @@
+[project]
+name = "garmin-personal-mcp"
+version = "0.1.0"
+description = "Read-only MCP server for Garmin Connect Personal API"
+requires-python = ">=3.12"
+dependencies = [
+  "garmin-connect-personal-api-python>=0.1.0",
+  "fitparse>=1.2.0",
+  "mcp>=1.0.0,<2.0.0",
+]
+
+[project.scripts]
+garmin-personal-mcp = "garmin_mcp.server:main"
+
+[tool.setuptools.packages.find]
+include = ["garmin_mcp*"]

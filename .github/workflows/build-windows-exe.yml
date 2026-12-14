@@ -1,0 +1,58 @@
+name: Build Windows Garmin MCP
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . pyinstaller
+
+      - name: Build executable
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile `
+            --name garmin-personal-mcp `
+            --paths . `
+            --collect-submodules garmin_personal_api `
+            --collect-submodules mcp `
+            garmin_mcp/server.py
+
+      - name: Assemble installer package
+        shell: pwsh
+        run: |
+          $package = "release/garmin-personal-mcp-windows"
+          New-Item -ItemType Directory -Force $package | Out-Null
+          Copy-Item dist/garmin-personal-mcp.exe $package/
+          Copy-Item windows/install-garmin-mcp.cmd $package/
+          Copy-Item windows/install-garmin-mcp.ps1 $package/
+          Copy-Item windows/change-garmin-key.cmd $package/
+          Copy-Item windows/change-garmin-key.ps1 $package/
+          Copy-Item windows/README.md $package/README.md
+          Compress-Archive -Path "$package/*" -DestinationPath release/garmin-personal-mcp-windows.zip -Force
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: garmin-personal-mcp-windows
+          path: release/garmin-personal-mcp-windows.zip
