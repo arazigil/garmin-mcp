@@ -35,7 +35,8 @@ jobs:
             --name garmin-personal-mcp `
             --paths . `
             --collect-submodules garmin_personal_api `
-            --collect-submodules mcp `
+            --hidden-import mcp.server.fastmcp `
+            --hidden-import mcp.server.stdio `
             garmin_mcp/server.py
 
       - name: Assemble installer package
