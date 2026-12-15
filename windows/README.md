@@ -15,6 +15,8 @@ The build machine needs Python 3.12+ once. From this folder, double-click `build
 
 Alternatively, push this project to GitHub and run the `Build Windows Garmin MCP` workflow from the Actions tab. Choose `Run workflow`, then download the `garmin-personal-mcp-windows` artifact. The workflow builds on a native Windows runner, so the Mac does not need a Windows installation.
 
+The server reads original FIT laps and records by closing the temporary file before parsing it, which avoids Windows `Permission denied` errors caused by `NamedTemporaryFile` locks.
+
 To change the key later, double-click `change-garmin-key.cmd`.
 
 ## Add it to Codex

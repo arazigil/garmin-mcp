@@ -64,4 +64,7 @@ Prefer the key file when possible so the secret is not stored in the MCP configu
 - `garmin_daily_summaries`
 - `garmin_sleep`
 - `garmin_activity_laps`
+- `garmin_activity_records` — raw FIT samples with normalized GPS, speed, pace, HR, power, cadence, elevation and running-dynamics fields when present
+- `garmin_download_activity_fit` — saves the original FIT file locally
+- `garmin_performance_metrics` — probes Training Readiness/Status, load, lactate threshold, race predictions and performance condition; unavailable metrics are reported explicitly
 - `garmin_health`

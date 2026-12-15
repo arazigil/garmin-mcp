@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import os
 import io
+import json
+import os
+import pathlib
 import tempfile
 import zipfile
 from datetime import date, timedelta
@@ -40,6 +43,110 @@ def _call(method: str, *args: Any, **kwargs: Any) -> Any:
         token = authenticator.obtain_token(api_key)
     with GarminPersonalApiClient(token.access_token) as client:
         return getattr(client, method)(*args, **kwargs)
+
+
+def _with_client() -> tuple[PersonalApiAuthenticator, GarminPersonalApiClient]:
+    """Create an authenticated client; callers must close both objects."""
+    api_key = resolve_api_key()
+    authenticator = PersonalApiAuthenticator()
+    token = authenticator.obtain_token(api_key)
+    return authenticator, GarminPersonalApiClient(token.access_token)
+
+
+def _fit_bytes(activity_id: int) -> tuple[bytes, str]:
+    authenticator, client = _with_client()
+    try:
+        archive = client.download_activity(activity_id)
+    finally:
+        client.close()
+        authenticator.close()
+    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+        fit_name = next((name for name in zipped.namelist() if name.lower().endswith(".fit")), None)
+        if fit_name is None:
+            raise ValueError("Garmin activity archive did not contain a FIT file")
+        return zipped.read(fit_name), pathlib.PurePosixPath(fit_name).name
+
+
+def _json_value(value: Any) -> Any:
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+def _normalize_record(values: dict[str, Any]) -> dict[str, Any]:
+    """Keep raw FIT fields and add human-friendly normalized aliases."""
+    result = dict(values)
+    lat = values.get("position_lat")
+    lon = values.get("position_long")
+    if lat is not None and lon is not None:
+        result["gps"] = {
+            "latitude": float(lat) * 180.0 / 2**31,
+            "longitude": float(lon) * 180.0 / 2**31,
+        }
+    if values.get("enhanced_speed") is not None:
+        result["speed_mps"] = values["enhanced_speed"]
+        result["pace_s_per_km"] = (
+            1000.0 / float(values["enhanced_speed"])
+            if float(values["enhanced_speed"]) > 0 else None
+        )
+    elif values.get("speed") is not None:
+        result["speed_mps"] = values["speed"]
+    result["heart_rate_bpm"] = values.get("heart_rate")
+    result["power_w"] = values.get("power")
+    result["cadence_spm"] = values.get("cadence")
+    result["elevation_m"] = values.get("enhanced_altitude", values.get("altitude"))
+    return result
+
+
+def _parse_fit(activity_id: int, include_records: bool = False, max_records: int = 5000) -> dict[str, Any]:
+    fit_bytes, fit_name = _fit_bytes(activity_id)
+    with tempfile.NamedTemporaryFile(suffix=".fit", delete=False) as fit_file:
+        fit_path = fit_file.name
+        fit_file.write(fit_bytes)
+    try:
+        fit = FitFile(fit_path)
+        laps = []
+        for number, message in enumerate(fit.get_messages("lap"), 1):
+            values = {field.name: _json_value(field.value) for field in message.fields}
+            distance = values.get("total_distance")
+            timer_time = values.get("total_timer_time")
+            pace = None
+            if distance and timer_time:
+                pace_seconds = float(timer_time) / float(distance) * 1000
+                pace = f"{int(pace_seconds // 60)}:{int(round(pace_seconds % 60)):02d} /km"
+            laps.append({
+                "lap": number,
+                "start_time": values.get("start_time"),
+                "distance_m": round(distance, 1) if distance is not None else None,
+                "timer_time_s": round(timer_time, 1) if timer_time is not None else None,
+                "pace": pace,
+                "average_heart_rate": values.get("avg_heart_rate"),
+                "max_heart_rate": values.get("max_heart_rate"),
+                "total_ascent_m": values.get("total_ascent"),
+                "average_power_w": values.get("avg_power"),
+                "average_running_cadence": values.get("avg_running_cadence"),
+                "lap_trigger": values.get("lap_trigger"),
+            })
+        result: dict[str, Any] = {"fit_file": fit_name, "laps": laps}
+        if include_records:
+            records = []
+            for message in fit.get_messages("record"):
+                values = {field.name: _json_value(field.value) for field in message.fields}
+                records.append(_normalize_record(values))
+                if len(records) >= max_records:
+                    break
+            result["records"] = records
+            result["records_truncated"] = len(records) >= max_records
+        return result
+    finally:
+        try:
+            os.unlink(fit_path)
+        except FileNotFoundError:
+            pass
 
 
 @server.tool()
@@ -92,39 +199,65 @@ def garmin_activity_laps(activity_id: int) -> Any:
     """Return the original lap records saved by Garmin in the activity FIT file."""
     if activity_id < 1:
         raise ValueError("activity_id must be positive")
-    api_key = resolve_api_key()
-    with PersonalApiAuthenticator() as authenticator:
-        token = authenticator.obtain_token(api_key)
-    with GarminPersonalApiClient(token.access_token) as client:
-        archive = client.download_activity(activity_id)
-    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
-        fit_name = next(name for name in zipped.namelist() if name.lower().endswith(".fit"))
-        fit_bytes = zipped.read(fit_name)
-    with tempfile.NamedTemporaryFile(suffix=".fit") as fit_file:
-        fit_file.write(fit_bytes)
-        fit_file.flush()
-        laps = []
-        for number, message in enumerate(FitFile(fit_file.name).get_messages("lap"), 1):
-            values = {field.name: field.value for field in message.fields}
-            distance = values.get("total_distance")
-            timer_time = values.get("total_timer_time")
-            pace = None
-            if distance and timer_time:
-                pace_seconds = float(timer_time) / float(distance) * 1000
-                pace = f"{int(pace_seconds // 60)}:{int(round(pace_seconds % 60)):02d} /km"
-            laps.append({
-                "lap": number,
-                "start_time": values.get("start_time").isoformat() if values.get("start_time") else None,
-                "distance_m": round(distance, 1) if distance is not None else None,
-                "timer_time_s": round(timer_time, 1) if timer_time is not None else None,
-                "pace": pace,
-                "average_heart_rate": values.get("avg_heart_rate"),
-                "max_heart_rate": values.get("max_heart_rate"),
-                "total_ascent_m": values.get("total_ascent"),
-                "average_power_w": values.get("avg_power"),
-                "lap_trigger": values.get("lap_trigger"),
-            })
-    return laps
+    return _parse_fit(activity_id)["laps"]
+
+
+@server.tool()
+def garmin_activity_records(activity_id: int, max_records: int = 5000) -> Any:
+    """Return raw FIT record samples: timestamp, distance, speed, HR, power,
+    cadence, elevation, GPS, and any available running-dynamics fields."""
+    if activity_id < 1 or max_records < 1 or max_records > 100000:
+        raise ValueError("activity_id must be positive and max_records must be 1..100000")
+    return _parse_fit(activity_id, include_records=True, max_records=max_records)
+
+
+@server.tool()
+def garmin_download_activity_fit(activity_id: int, output_path: str | None = None) -> Any:
+    """Save the original Garmin FIT file locally and return its path."""
+    if activity_id < 1:
+        raise ValueError("activity_id must be positive")
+    fit_bytes, fit_name = _fit_bytes(activity_id)
+    target = pathlib.Path(output_path).expanduser() if output_path else pathlib.Path.cwd() / fit_name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(fit_bytes)
+    return {"path": str(target), "bytes": len(fit_bytes), "activity_id": activity_id}
+
+
+@server.tool()
+def garmin_performance_metrics(calendar_date: str | None = None) -> Any:
+    """Read Garmin performance metrics when exposed by the account/device.
+
+    Returns availability and raw responses for Training Readiness, Training
+    Status, load metrics, lactate threshold, race predictions, and performance
+    condition. Some fields are device/model dependent and may be unavailable.
+    """
+    target_date = _date(calendar_date or date.today().isoformat())
+    candidates = {
+        "training_readiness": [f"/metrics-service/metrics/trainingreadiness/{target_date}"],
+        "training_status": [f"/metrics-service/metrics/trainingstatus/{target_date}", "/metrics-service/metrics/trainingstatus"],
+        "load": [f"/metrics-service/metrics/trainingload/{target_date}", f"/metrics-service/metrics/load/{target_date}"],
+        "lactate_threshold": [f"/metrics-service/metrics/lactatethreshold/{target_date}", "/metrics-service/metrics/lactatethreshold"],
+        "race_predictions": [f"/metrics-service/metrics/racepredictions/{target_date}", f"/metrics-service/metrics/racepredictions"],
+        "performance_condition": [f"/metrics-service/metrics/performancecondition/{target_date}"],
+    }
+    authenticator, client = _with_client()
+    try:
+        result: dict[str, Any] = {"date": target_date, "metrics": {}, "unavailable": []}
+        for metric, paths in candidates.items():
+            found = False
+            for path in paths:
+                try:
+                    result["metrics"][metric] = {"path": path, "data": _json_value(client.get(path))}
+                    found = True
+                    break
+                except Exception as exc:
+                    last_error = str(exc)
+            if not found:
+                result["unavailable"].append({"metric": metric, "reason": last_error})
+        return result
+    finally:
+        client.close()
+        authenticator.close()
 
 
 @server.tool()
