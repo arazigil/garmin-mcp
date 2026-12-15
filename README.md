@@ -67,7 +67,11 @@ Prefer the key file when possible so the secret is not stored in the MCP configu
 - `garmin_activity_records` — raw FIT samples with normalized GPS, speed, pace, HR, power, cadence, elevation and running-dynamics fields when present
 - `garmin_download_activity_fit` — saves the original FIT file locally
 - `garmin_activity_details`, `garmin_activity_hr_zones`, `garmin_activity_polyline`, `garmin_activity_weather`
-- `garmin_fitness_stats`, `garmin_personal_records`, `garmin_profile_zones`
+- `garmin_activity_history` — paginated activity history for up to 730 days
+- `garmin_sleep_hrv_history` — full daily Sleep and HRV payloads, readings and baselines for up to 366 days
+- `garmin_fitness_stats` and `garmin_fitness_stats_local` — daily, ISO-weekly and monthly totals, with local fallback when Garmin returns 404
+- `garmin_training_load_history` — explicit local 7-day acute / 42-day chronic EWMA and load ratio
+- `garmin_personal_records`, `garmin_profile_zones`
 - `garmin_additional_health` — respiration, Body Battery, hydration, fitness age and SpO₂ when available
 - `garmin_performance_metrics` — probes Training Readiness/Status, load, lactate threshold, race predictions and performance condition; unavailable metrics are reported explicitly
 - `garmin_health`
