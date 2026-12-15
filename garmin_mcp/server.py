@@ -149,6 +149,15 @@ def _parse_fit(activity_id: int, include_records: bool = False, max_records: int
             pass
 
 
+def _api_get(path: str, params: dict[str, Any] | None = None) -> Any:
+    authenticator, client = _with_client()
+    try:
+        return _json_value(client.get(path, params=params))
+    finally:
+        client.close()
+        authenticator.close()
+
+
 @server.tool()
 def garmin_profile() -> Any:
     """Return the connected Garmin profile settings."""
@@ -209,6 +218,103 @@ def garmin_activity_records(activity_id: int, max_records: int = 5000) -> Any:
     if activity_id < 1 or max_records < 1 or max_records > 100000:
         raise ValueError("activity_id must be positive and max_records must be 1..100000")
     return _parse_fit(activity_id, include_records=True, max_records=max_records)
+
+
+@server.tool()
+def garmin_activity_details(activity_id: int, max_chart_size: int = 10000) -> Any:
+    """Return Garmin's activity time-series detail payload."""
+    if activity_id < 1 or not 1 <= max_chart_size <= 100000:
+        raise ValueError("activity_id must be positive and max_chart_size must be 1..100000")
+    return _api_get(
+        f"/activity-service/activity/{activity_id}/details",
+        {"maxChartSize": max_chart_size, "maxPolylineSize": 0, "maxHeatMapSize": 2000},
+    )
+
+
+@server.tool()
+def garmin_activity_hr_zones(activity_id: int) -> Any:
+    """Return time spent in heart-rate zones for an activity."""
+    if activity_id < 1:
+        raise ValueError("activity_id must be positive")
+    return _api_get(f"/activity-service/activity/{activity_id}/hrTimeInZones")
+
+
+@server.tool()
+def garmin_activity_polyline(activity_id: int) -> Any:
+    """Return the full-resolution GPS polyline when Garmin exposes it."""
+    if activity_id < 1:
+        raise ValueError("activity_id must be positive")
+    return _api_get(f"/activity-service/activity/{activity_id}/polyline/full-resolution/")
+
+
+@server.tool()
+def garmin_activity_weather(activity_id: int) -> Any:
+    """Return weather conditions recorded for an activity."""
+    if activity_id < 1:
+        raise ValueError("activity_id must be positive")
+    return _api_get(f"/activity-service/activity/{activity_id}/weather")
+
+
+@server.tool()
+def garmin_fitness_stats(start_date: str, end_date: str, aggregation: str = "daily", metric: str = "duration") -> Any:
+    """Return aggregated fitness statistics by activity type."""
+    start, end = _range(start_date, end_date, days=1)
+    if aggregation not in {"daily", "weekly", "monthly"}:
+        raise ValueError("aggregation must be daily, weekly, or monthly")
+    if metric not in {"duration", "distance", "calories"}:
+        raise ValueError("metric must be duration, distance, or calories")
+    return _api_get("/fitnessstats-service/activity", {
+        "aggregation": aggregation,
+        "startDate": start,
+        "endDate": end,
+        "groupByActivityType": "true",
+        "standardizedUnits": "true",
+        "groupByParentActivityType": "false",
+        "userFirstDay": "sunday",
+        "metric": metric,
+    })
+
+
+@server.tool()
+def garmin_personal_records(include_history: bool = True) -> Any:
+    """Return personal records and, optionally, their history."""
+    profile = _call("get_user_profile_settings")
+    display_name = profile.get("displayName") or profile.get("userName")
+    if not display_name:
+        raise ValueError("Garmin profile did not include a display name")
+    return _api_get(
+        f"/personalrecord-service/personalrecord/prs/{display_name}",
+        {"includeHistory": str(include_history).lower()},
+    )
+
+
+@server.tool()
+def garmin_profile_zones() -> Any:
+    """Return configured heart-rate and power zones."""
+    return {
+        "heart_rate_zones": _api_get("/biometric-service/heartRateZones/"),
+        "power_zones": _api_get("/biometric-service/powerZones/sports/all"),
+    }
+
+
+@server.tool()
+def garmin_additional_health(calendar_date: str | None = None) -> Any:
+    """Return additional daily health payloads: respiration, body battery and hydration."""
+    target = _date(calendar_date or date.today().isoformat())
+    result: dict[str, Any] = {"date": target, "available": {}, "unavailable": []}
+    candidates = {
+        "respiration": f"/wellness-service/wellness/daily/respiration/{target}",
+        "body_battery_today": "/wellness-service/wellness/bodyBattery/messagingToday",
+        "hydration": f"/usersummary-service/usersummary/hydration/allData/{target}",
+        "fitness_age": f"/fitnessage-service/fitnessage/v2/{target}",
+        "spo2": f"/wellness-service/wellness/daily/spo2acclimation/{target}",
+    }
+    for name, path in candidates.items():
+        try:
+            result["available"][name] = {"path": path, "data": _api_get(path)}
+        except Exception as exc:
+            result["unavailable"].append({"metric": name, "reason": str(exc)})
+    return result
 
 
 @server.tool()
